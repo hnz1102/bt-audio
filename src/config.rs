@@ -77,8 +77,12 @@ settings! {
     pd_max_mv = "24000",
     subsonic_hz = "30",
     crossover_hz = "150",
+    crossover_lp_hz = "150",
+    crossover_link = "true",
     bass_eq_hz = "60",
     bass_eq_db = "6",
+    direct_mode = "false",
+    geq = "",
 }
 
 impl Config {
@@ -92,9 +96,19 @@ impl Config {
         self.vol_range_db.trim().parse().unwrap_or(60).clamp(6, 100)
     }
 
-    /// Crossover frequency between the main amplifier and the woofer, Hz.
+    /// Crossover frequency between the main amplifier and the woofer, Hz:
+    /// the main (L/R) high-pass, and the woofer low-pass while linked.
     pub fn crossover_hz(&self) -> u32 {
         self.crossover_hz.trim().parse().unwrap_or(150u32).clamp(50, 300)
+    }
+
+    /// Woofer low-pass frequency, Hz: crossover_hz while linked.
+    pub fn crossover_lp_hz(&self) -> u32 {
+        if self.crossover_link == "false" {
+            self.crossover_lp_hz.trim().parse().unwrap_or(150u32).clamp(50, 300)
+        } else {
+            self.crossover_hz()
+        }
     }
 
     /// Woofer bass EQ centre frequency, Hz.
@@ -116,6 +130,21 @@ impl Config {
     /// Highest USB PD voltage to request; the TAS5754M allows up to 26.4 V.
     pub fn pd_max_mv(&self) -> u16 {
         self.pd_max_mv.trim().parse().unwrap_or(24_000).clamp(5_000, 24_000)
+    }
+
+    /// Graphic EQ band gains in dB (see `parse_geq`).
+    pub fn geq(&self) -> [f32; 30] {
+        parse_geq(&self.geq)
+    }
+
+    /// Processing mode: "false" 2.1, "true" direct (L/R only, volume only),
+    /// "woofer" direct L/R plus the woofer low-pass.
+    pub fn mode(&self) -> u8 {
+        match self.direct_mode.as_str() {
+            "true" => crate::MODE_DIRECT,
+            "woofer" => crate::MODE_DIRECT_WOOFER,
+            _ => crate::MODE_21,
+        }
     }
 
     pub fn static_ip(&self) -> bool {
@@ -217,4 +246,24 @@ fn nvs_set(pairs: &[(&str, &str)]) -> bool {
         nvs_close(handle);
         ok
     }
+}
+
+/// Graphic EQ gains from the setting: up to 30 comma-separated values in dB
+/// (25 Hz band first), clamped to +/-12 dB in 0.5 dB steps; missing or
+/// invalid values are 0 (flat).
+pub fn parse_geq(text: &str) -> [f32; 30] {
+    let mut gains = [0.0; 30];
+    for (g, v) in gains.iter_mut().zip(text.split(',')) {
+        let db: f32 = v.trim().parse().unwrap_or(0.0);
+        *g = if db.is_finite() { (db.clamp(-12.0, 12.0) * 2.0).round() / 2.0 } else { 0.0 };
+    }
+    gains
+}
+
+/// The setting text for `gains`; empty when flat.
+pub fn format_geq(gains: &[f32; 30]) -> String {
+    if gains.iter().all(|&g| g == 0.0) {
+        return String::new();
+    }
+    gains.iter().map(|g| g.to_string()).collect::<Vec<_>>().join(",")
 }

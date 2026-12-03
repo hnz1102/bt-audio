@@ -40,3 +40,7 @@ esp_err_t bt_shim_i2c_read_reg(uint8_t addr, uint8_t reg, uint8_t *val);
 esp_err_t bt_shim_adc_add(int gpio);
 /* Average of `samples` readings (0..4095), or a negative esp_err_t on error. */
 int bt_shim_adc_read_avg(int gpio, int samples);
+
+/* esp-dsp biquad (ESP32 assembly): `len` samples from `in` to `out` (may be
+ * the same), coef = {b0, b1, b2, a1, a2}, w = 2 state values. */
+esp_err_t bt_shim_biquad(const float *in, float *out, int len, float *coef, float *w);

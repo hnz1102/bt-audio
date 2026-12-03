@@ -46,6 +46,14 @@ Bluetooth (A2DP/SBC) -> Bluedroid decoder -> bounded channel -> I2S writer threa
   after a drop or underrun also the buffer level, its peak and the free heap.
 - A separate `i2s-writer` thread applies a software gain, then writes to the
   I2S channel.
+- **Direct mode** (web UI, "Processing"): the received PCM goes to the main
+  amplifier's L/R with only the main volume knob applied: no software gain,
+  crossover, subsonic filter, EQ or limiter, and the woofer gets silence. At
+  full volume the samples pass bit for bit (no dither). **Direct + woofer**
+  keeps L/R the same and adds the woofer as in 2.1: the (L+R)/2 low-pass,
+  subsonic filter, bass EQ, bass knob and woofer limiter (no software gain,
+  so the woofer keeps its level against the direct L/R; no L/R high-pass).
+  Switching modes crossfades over one packet, so it does not click.
 - The I2S sample rate follows the rate negotiated by the source (16, 32,
   44.1 or 48 kHz).
 - The I2S master outputs MCLK, BCK and WS. The APLL is the clock source, so
@@ -57,12 +65,26 @@ Bluetooth (A2DP/SBC) -> Bluedroid decoder -> bounded channel -> I2S writer threa
   transistor on it round a weaker edge into a triangle.
 - The 2.1ch crossover runs on the ESP32: 4th-order Linkwitz-Riley, 150 Hz by
   default, set with `crossover_hz` (50-300 Hz) in the web UI. L/R are high-passed for the main
-  amplifier; the mono sum (L+R)/2 is low-passed for the woofer. The woofer path also has
+  amplifier; the mono sum (L+R)/2 is low-passed for the woofer. The two
+  frequencies are linked by default (`crossover_link`), which sums flat;
+  unlinked, the woofer low-pass has its own `crossover_lp_hz` (50-300 Hz), for
+  matching the drivers' own roll-offs: a higher L/R high-pass leaves a dip
+  between the two, a higher woofer low-pass a bump. The woofer path also has
   a subsonic high-pass (4th order, 30 Hz by default) against cone buzz, set
   with `subsonic_hz` in the web UI (applies at once, 0 = off), and a bass EQ
   (peaking boost, Q 0.9; `bass_eq_hz` 30-150 Hz, default 60 Hz, `bass_eq_db`
   0-12 dB, default +6 dB) to make up for the small woofer's low-end roll-off.
   Keep the subsonic filter on when boosting.
+- The filters run in blocks of 128 frames with the esp-dsp assembly biquad
+  (component `espressif/esp-dsp`), about twice as fast as a per-sample loop.
+  A 30-band graphic EQ (ISO 1/3-octave centres, 25 Hz-20 kHz) sits on L/R
+  before the crossover in 2.1 mode: +/-12 dB per band in 0.5 dB steps, set
+  with the `geq` setting (30 comma-separated dB values, empty = flat) from the
+  web UI. All 30 bands always run in 2.1, flat ones too: a 0 dB band passes
+  the signal exactly, and keeping it running means turning it up later does
+  not click. The CPU runs at 240 MHz
+  and the firmware crate is built with `opt-level = 3`. A boot benchmark logs
+  the cost of each mode (`bench: ...`, also sent to syslog).
 - Both TAS5754M share one data line. I2S runs with 32-bit slots (BCK = 64 x fs);
   each slot holds the 16-bit main sample in its upper half and the 16-bit
   woofer sample in its lower half. Over I2C both amplifiers are set to I2S
@@ -103,7 +125,8 @@ Bluetooth (A2DP/SBC) -> Bluedroid decoder -> bounded channel -> I2S writer threa
   smoothed, with hysteresis so a knob left alone never moves the volume). The
   volume is applied digitally on the ESP32, ramped sample by sample and
   dithered to 16 bits, so turning a knob does not click; the amplifier volume
-  registers stay at the PVDD ceiling and are only used to mute. The main
+  registers stay at the PVDD ceiling and are only used to mute (why: see
+  [docs/volume_click.md](docs/volume_click.md)). The main
   knob is the master volume for both amplifiers (0 dB down to -60 dB; fully
   counter-clockwise mutes both). The
   bass knob sets the woofer level against it: the lower half goes from -12 dB
@@ -202,8 +225,9 @@ The pins are constants at the top of [src/main.rs](src/main.rs). Details:
   resistor lifts the counter-clockwise stop to about 0.3 V, above the ESP32
   ADC's dead zone (below ~0.15 V), so the knob has no slack at that end. The
   firmware learns the stop reading (the lowest reading seen, kept in NVS as
-  `knob_floor33` / `knob_floor35`) and mutes within 20 counts of it; until
-  the knob has been turned to its stop once, it mutes below 520. A factory
+  `knob_floor33` / `knob_floor35`), mutes within 60 counts of it (the stop
+  reading wanders about 35 counts) and unmutes 100 counts above it; until
+  the knob has been turned to its stop once, it mutes below 560. A factory
   reset erases the learned value.
 - **Clock signals:** a 33 Ω series resistor near the ESP32 on each of BCK, WS,
   MCLK and DOUT reduces ringing and EMI.
@@ -234,28 +258,50 @@ user `admin` and password `btpass` (set in [cfg.toml](cfg.toml)), and change
 them under "Account". The server speaks plain HTTP, so use it on a trusted
 network only.
 
-<img src="docs/webui.png" alt="Web UI" width="360" align="right">
+The page has two tabs (the screenshots show sample values). The line next to
+them shows the Bluetooth state, sample rate, processing mode and main volume.
 
-The page has these sections, from the top (the screenshot shows sample
-values):
+**Audio** tab:
+
+<img src="docs/webui.png" alt="Web UI, Audio tab" width="800">
+
+- **Processing**: 2.1, Direct or Direct + woofer, applied at once; Direct
+  ignores the sliders and the bass knob.
+- **Frequency response and graphic EQ**: a graph of the graphic EQ, the L/R
+  output, the woofer output and their sum, computed in the browser from the
+  same biquads as the firmware at the current sample rate (the volume knobs
+  are not included; each curve can be hidden). Below it the 30 band sliders
+  (+/-12 dB, 0.5 dB steps), one per column of the graph: drag on the graph
+  (the column picks the band, the height its gain) or on a slider. The
+  selected band can be fine-tuned with -0.5 / +0.5 / 0 dB; double-click a band
+  for 0 dB; "Flat" resets all. A band above 0.46 x the sample rate does
+  nothing and is greyed out. On a narrow screen the graph and sliders scroll
+  sideways together.
+- **Crossover and woofer**: L/R high-pass and woofer low-pass (linked or
+  separate), woofer subsonic high-pass, bass EQ boost and frequency.
+- **Level**: software gain and the volume knob range (applied at once).
+
+The sliders apply while moving (`/api/live`) and are kept after a reboot
+only when saved.
+
+<img src="docs/webui_device.png" alt="Web UI, Device tab" width="300" align="right">
+
+**Device** tab:
 
 - **Status**, refreshed every 5 s: local time, uptime, WiFi address / SSID /
   RSSI, Bluetooth state (not connected / connected / playing), sample rate,
-  the volume of each amplifier, amplifier fault, the measured USB PD voltage
+  processing mode, the volume of each amplifier, amplifier fault, the measured USB PD voltage
   and current with the requested voltage, free heap (and its minimum since
   boot), firmware version.
-- **Bluetooth devices**: the paired devices, most recently connected first,
+- **Bluetooth**: the paired devices, most recently connected first,
   with name, address, `connected` and `last` (tried first at boot).
   "Remove" forgets a device (it is disconnected first). "Pairing mode
   (3 min)" makes the speaker discoverable so a new device can pair; a
   connected device is disconnected for it, since the speaker cannot be found
   while connected. The line above the button shows whether the speaker is
-  discoverable and for how long.
-- **Audio**: software gain, crossover frequency, woofer subsonic high-pass,
-  bass EQ boost and frequency. The sliders apply while moving
-  (`/api/live`) and are kept after a reboot only when saved. Also the volume
-  knob range (applied at once), the Bluetooth name and the USB PD maximum
-  voltage (both after a reboot).
+  discoverable and for how long. Also the Bluetooth name (after a reboot).
+  The device list is only polled while this tab is open.
+- **Power**: the USB PD maximum voltage (after a reboot).
 - **WiFi**: SSID, password, WPS at boot when no SSID is set (after a reboot);
   "Start WPS now" starts a WPS push-button handshake at once.
 - **Network**: host name (DHCP and syslog), DHCP or static IP address,
@@ -265,7 +311,7 @@ values):
   default) and application name (applied at once).
 - **Account**: web UI user and password (after a reboot).
 
-"Save" stores every section. "Reboot" restarts the ESP32; "Factory reset"
+"Save" (on either tab) stores every setting of both tabs. "Reboot" restarts the ESP32; "Factory reset"
 erases the settings and the learned knob stops (not the paired devices) and
 reboots. The passwords are never sent back to the browser; leave a password
 field empty to keep it.
@@ -355,6 +401,17 @@ table, and 16 MB flash.
 
 ## Troubleshooting
 
+- **Noise, clicks or dropouts**: the problems met during development, their
+  causes and fixes are in [docs/audio_noise_ja.md](docs/audio_noise_ja.md)
+  (Japanese) and [docs/volume_click.md](docs/volume_click.md).
+- **Unexpected restarts**: every boot logs `reset reason: ...` (panic,
+  watchdog, brownout, ...). After a crash it also logs the Rust panic message
+  (kept in RTC memory) and the core dump summary from the `coredump`
+  partition: `crash: task '...' PC ...` and `crash: backtrace 0x... 0x...`.
+  These lines are sent again once syslog forwarding starts. Decode the
+  backtrace with `xtensa-esp32-elf-addr2line -pfiaC -e
+  target/xtensa-esp32-espidf/release/bt-audio 0x... 0x...` (the same build
+  that crashed). A brownout points at the supply rather than the firmware.
 - **Random `IllegalInstruction` panics or garbled backtraces**: check the
   flash pins (GPIO6-11) and keep wiring away from the antenna. Lowering the
   flash clock with `CONFIG_ESPTOOLPY_FLASHFREQ_20M=y` (and flashing with

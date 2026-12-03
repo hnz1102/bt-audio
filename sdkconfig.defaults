@@ -29,3 +29,12 @@ CONFIG_LWIP_SNTP_MAX_SERVERS=4
 
 # Browsers send request headers well over the default 512 bytes
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048
+
+# Crash report: a panic, exception or watchdog reset stores a core dump in the
+# coredump partition; the next boot logs its summary (crash.rs) and erases it.
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+CONFIG_ESP_COREDUMP_CHECKSUM_CRC32=y
+
+# 240 MHz: the audio path (crossover, graphic EQ) needs the headroom on CPU1.
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y

@@ -1,0 +1,4 @@
+dependencies:
+  # Optimised DSP routines (assembly biquad for the ESP32), for the EQ
+  # benchmark.
+  espressif/esp-dsp: "^1.4"

@@ -37,35 +37,80 @@ button{margin-top:16px;width:100%;padding:10px;border:0;border-radius:6px;backgr
 <script>if(location.search.includes('error'))document.getElementById('e').style.display='block'</script>
 </body></html>"#;
 
-const PAGE_HTML: &str = r#"<!DOCTYPE html><html><head><meta charset="UTF-8">
+const PAGE_HTML: &str = r##"<!DOCTYPE html><html><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>BT Audio</title>
-<style>body{font-family:sans-serif;background:#10151f;color:#e2e8f0;max-width:560px;margin:0 auto;padding:12px}
-h1{font-size:1.3em}h2{font-size:1em;margin:22px 0 6px;color:#93c5fd;border-bottom:1px solid #33415c}
+<style>body{font-family:sans-serif;background:#10151f;color:#e2e8f0;max-width:980px;margin:0 auto;padding:12px}
+h1{font-size:1.3em;margin:4px 0 8px}h2{font-size:1em;margin:22px 0 6px;color:#93c5fd;border-bottom:1px solid #33415c}
 label{display:block;margin:8px 0 2px;font-size:.85em}input,select{width:100%;box-sizing:border-box;padding:8px;border-radius:6px;border:1px solid #33415c;background:#0f1626;color:inherit}
 button{margin:10px 8px 0 0;padding:9px 14px;border:0;border-radius:6px;background:#3b82f6;color:#fff;font-weight:bold}
-button.w{background:#b45309}button.d{background:#b91c1c}a{color:#93c5fd;float:right;font-size:.85em}
-#st{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font-size:.85em;background:#1a2233;padding:10px;border-radius:8px}
+button.w{background:#b45309}button.d{background:#b91c1c}button.s{background:#334155;margin:0;padding:6px 10px}
+#nav{display:flex;gap:6px;align-items:center;border-bottom:1px solid #33415c;margin-bottom:8px}
+#nav a{padding:8px 16px;color:#94a3b8;text-decoration:none;border-radius:6px 6px 0 0}#nav a.on{background:#1a2233;color:#e2e8f0;font-weight:bold}
+#nav .r{margin-left:auto;font-size:.85em;padding:8px 4px}#now{font-size:.8em;color:#94a3b8;margin-left:8px}
+#nav b,#nav a{white-space:nowrap}@media(max-width:700px){#nav{flex-wrap:wrap}#now{order:9;flex-basis:100%;margin:0 0 6px 4px}}
+.tab{display:none}.tab.on{display:block}.narrow{max-width:560px}
+.note{font-size:.8em;color:#94a3b8;margin-top:6px}.card{background:#1a2233;padding:10px;border-radius:8px}
+#st{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font-size:.85em}
 #st dt{color:#94a3b8}#st dd{margin:0}.bad{color:#f87171}
-input[type=range]{padding:0;border:0;background:none;accent-color:#3b82f6}output{float:right;color:#93c5fd}</style></head><body>
-<h1>BT Audio <a href="/logout">Log out</a></h1>
-<h2>Status</h2><dl id="st"><dt>Status</dt><dd>loading...</dd></dl>
-<h2>Bluetooth devices</h2>
-<div id="bt" style="font-size:.85em;background:#1a2233;padding:10px;border-radius:8px">loading...</div>
-<div id="pair" style="font-size:.8em;color:#94a3b8;margin-top:6px"></div>
-<button type="button" class="w" onclick="pair()">Pairing mode (3 min)</button>
-<div style="font-size:.8em;color:#94a3b8;margin-top:6px">At boot the speaker connects to the most recent device, then to the next one if that is not reachable. New devices can pair only in pairing mode (or while no device is paired); a connected device is disconnected for it.</div>
+input[type=range]{padding:0;border:0;background:none;accent-color:#3b82f6}output{float:right;color:#93c5fd}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:0 24px}
+.eqwrap{overflow-x:auto}.eqin{min-width:600px}#cv{display:block;width:100%;height:280px;touch-action:none;cursor:crosshair}
+.geq{display:grid;grid-template-columns:repeat(30,1fr)}.geq div{display:flex;flex-direction:column;align-items:center;font-size:.6em;color:#94a3b8;min-width:0}
+.geq input{writing-mode:vertical-lr;direction:rtl;width:16px;height:110px;margin:3px 0}.geq b{color:#93c5fd;font-weight:normal}.geq .sel b,.geq .sel span{color:#fbbf24}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:.8em;margin:6px 0}.legend label{display:flex;align-items:center;gap:5px;margin:0}.legend input{width:auto;margin:0}
+.legend i{display:inline-block;width:16px;height:3px;border-radius:2px}
+#band{display:flex;align-items:center;gap:8px;font-size:.85em;margin:6px 0;flex-wrap:wrap}#band b{min-width:120px;color:#fbbf24}</style></head><body>
 <form id="f">
-<h2>Audio</h2>
-<label>Software gain <output id="gain_q8_v"></output></label><input type="range" name="gain_q8" min="0" max="1024" step="4" data-live>
-<label>Crossover frequency <output id="crossover_hz_v"></output></label><input type="range" name="crossover_hz" min="50" max="300" step="5" data-live>
-<label>Woofer subsonic high-pass <output id="subsonic_hz_v"></output></label><input type="range" name="subsonic_hz" min="0" max="100" step="1" data-live>
+<div id="nav"><b style="font-size:1.15em;margin-right:8px">BT Audio</b><a href="#audio" id="n-audio">Audio</a><a href="#device" id="n-device">Device</a><span id="now"></span><a class="r" href="/logout">Log out</a></div>
+
+<div class="tab" id="audio">
+<label>Processing</label><select name="direct_mode" onchange="post('/api/live','direct_mode='+this.value);draw()"><option value="false">2.1: crossover, filters, EQ, limiter (main + woofer)</option><option value="true">Direct: Bluetooth data to L/R, volume only (woofer off)</option><option value="woofer">Direct + woofer: L/R direct, woofer (L+R) low-pass with filters, EQ and bass knob</option></select>
+<div class="note">Direct passes the received audio to the main amplifier with only the main volume knob applied; at full volume it is bit-perfect. Direct + woofer keeps L/R direct and adds the woofer (its low-pass, subsonic filter, bass EQ and bass knob). Applies at once; press Save to keep it.</div>
+
+<h2>Frequency response and graphic EQ</h2>
+<div class="legend">
+<label><input type="checkbox" id="c-eq" checked onchange="draw()"><i style="background:#60a5fa"></i>Graphic EQ</label>
+<label><input type="checkbox" id="c-main" checked onchange="draw()"><i style="background:#4ade80"></i>L/R output</label>
+<label><input type="checkbox" id="c-woof" checked onchange="draw()"><i style="background:#fb923c"></i>Woofer output</label>
+<label><input type="checkbox" id="c-sum" checked onchange="draw()"><i style="background:#e2e8f0"></i>L/R + woofer</label>
+</div>
+<div class="eqwrap"><div class="eqin">
+<canvas id="cv"></canvas>
+<div id="geq" class="geq"></div>
+</div></div>
+<div id="band"><b id="bname">Band: --</b><button type="button" class="s" onclick="nudge(-1)">-0.5 dB</button><button type="button" class="s" onclick="nudge(1)">+0.5 dB</button><button type="button" class="s" onclick="nudge(0)">0 dB</button><button type="button" class="s" onclick="geqFlat()">Flat (all bands)</button></div>
+<input type="hidden" name="geq">
+<div class="note">Drag on the graph or the sliders: each column of the graph is the band above its slider. Click a band, then fine-tune it with the buttons; double-click for 0 dB. 30 bands (ISO 1/3 octave, 25 Hz-20 kHz), +/-12 dB in 0.5 dB steps, on L/R before the crossover in 2.1 mode (not in Direct). The curves are computed from the same filters as the firmware at the current sample rate; the volume knobs are not included. Large boosts make the limiter work harder; lower the software gain if it pumps.</div>
+
+<h2>Crossover and woofer</h2>
+<div class="grid">
+<div><label>Crossover: L/R high-pass <output id="crossover_hz_v"></output></label><input type="range" name="crossover_hz" min="50" max="300" step="5" data-live>
+<label>Crossover: woofer low-pass <output id="crossover_lp_hz_v"></output></label><input type="range" name="crossover_lp_hz" min="50" max="300" step="5" data-live>
+<label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="xlink" style="width:auto;margin:0">Link the two crossover frequencies</label><input type="hidden" name="crossover_link">
+<div class="note">Linked, both filters use one frequency and L/R plus woofer sum flat. Unlinked, a higher L/R high-pass leaves a dip between the two, a higher woofer low-pass a bump (up to +6 dB).</div></div>
+<div><label>Woofer subsonic high-pass <output id="subsonic_hz_v"></output></label><input type="range" name="subsonic_hz" min="0" max="100" step="1" data-live>
 <label>Bass EQ boost <output id="bass_eq_db_v"></output></label><input type="range" name="bass_eq_db" min="0" max="12" step="1" data-live>
-<label>Bass EQ frequency <output id="bass_eq_hz_v"></output></label><input type="range" name="bass_eq_hz" min="30" max="150" step="5" data-live>
-<div style="font-size:.8em;color:#94a3b8;margin-top:6px">The sliders apply while moving; press Save to keep them after a reboot.</div>
-<label>Volume knob range (dB, 6-100)</label><input type="number" name="vol_range_db" min="6" max="100">
-<label>Bluetooth name</label><input name="bt_name">
-<label>USB PD maximum voltage (mV, 5000-24000)</label><input type="number" name="pd_max_mv" min="5000" max="24000">
+<label>Bass EQ frequency <output id="bass_eq_hz_v"></output></label><input type="range" name="bass_eq_hz" min="30" max="150" step="5" data-live></div>
+</div>
+<h2>Level</h2>
+<div class="grid">
+<div><label>Software gain <output id="gain_q8_v"></output></label><input type="range" name="gain_q8" min="0" max="1024" step="4" data-live></div>
+<div><label>Volume knob range (dB, 6-100)</label><input type="number" name="vol_range_db" min="6" max="100"></div>
+</div>
+<div class="note">The sliders apply while moving; press Save to keep them after a reboot.</div>
 <button>Save</button>
+</div>
+
+<div class="tab narrow" id="device">
+<h2>Status</h2><dl id="st" class="card"><dt>Status</dt><dd>loading...</dd></dl>
+<h2>Bluetooth</h2>
+<div id="bt" class="card" style="font-size:.85em">loading...</div>
+<div id="pair" class="note"></div>
+<button type="button" class="w" onclick="pair()">Pairing mode (3 min)</button>
+<div class="note">At boot the speaker connects to the most recent device, then to the next one if that is not reachable. New devices can pair only in pairing mode (or while no device is paired); a connected device is disconnected for it.</div>
+<label>Bluetooth name (after a reboot)</label><input name="bt_name">
+<h2>Power</h2>
+<label>USB PD maximum voltage (mV, 5000-24000, after a reboot)</label><input type="number" name="pd_max_mv" min="5000" max="24000">
 <h2>WiFi</h2>
 <label>SSID</label><input name="wifi_ssid">
 <label>Password</label><input type="password" name="wifi_psk" placeholder="(leave empty to keep)" autocomplete="new-password">
@@ -88,42 +133,116 @@ input[type=range]{padding:0;border:0;background:none;accent-color:#3b82f6}output
 <button>Save</button>
 <button type="button" class="w" onclick="act('/api/reboot','Rebooting...')">Reboot</button>
 <button type="button" class="d" onclick="confirm('Erase all settings?')&&act('/api/factory_reset','Settings erased, rebooting...')">Factory reset</button>
+</div>
 </form>
 <script>
 const $=s=>document.querySelector(s);
 async function post(u,b){const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b||''});if(r.status==401)location='/login';return r.text()}
 async function act(u,m){alert(m);await post(u)}
+// Tabs: Audio and Device, kept in the URL hash.
+function tab(){const t=location.hash=='#device'?'device':'audio';for(const n of ['audio','device']){$('#'+n).classList.toggle('on',n==t);$('#n-'+n).classList.toggle('on',n==t)}if(t=='audio')draw()}
+window.onhashchange=tab;
 async function load(){const r=await fetch('/api/config');if(r.status==401){location='/login';return}
-const c=await r.json();for(const k in c){const e=document.querySelector('[name='+k+']');if(e)e.value=c[k]}show()}
-const fmt={gain_q8:v=>v==0?'mute':(v/256).toFixed(2)+'x ('+(20*Math.log10(v/256)).toFixed(1)+' dB)',crossover_hz:v=>v+' Hz',subsonic_hz:v=>v<10?'off':v+' Hz',bass_eq_db:v=>v==0?'off':'+'+v+' dB',bass_eq_hz:v=>v+' Hz'};
-function show(){for(const k in fmt)$('#'+k+'_v').textContent=fmt[k](+$('[name='+k+']').value)}
+const c=await r.json();for(const k in c){const e=document.querySelector('[name='+k+']');if(e)e.value=c[k]}$('#xlink').checked=c.crossover_link!='false';link();show();
+const g=(c.geq||'').split(',');GF.forEach((_,i)=>$('#g'+i).value=+g[i]||0);geqShow();draw()}
+// Graphic EQ: 30 vertical sliders in a grid of equal columns; the graph's
+// frequency axis puts each band at the centre of its column.
+const GF=['25','31','40','50','63','80','100','125','160','200','250','315','400','500','630','800','1k','1.2k','1.6k','2k','2.5k','3.1k','4k','5k','6.3k','8k','10k','12k','16k','20k'];
+const GHZ=[25,31.5,40,50,63,80,100,125,160,200,250,315,400,500,630,800,1000,1250,1600,2000,2500,3150,4000,5000,6300,8000,10000,12500,16000,20000];
+GF.forEach((f,i)=>$('#geq').insertAdjacentHTML('beforeend','<div id="gc'+i+'"><b id="gv'+i+'">0</b><input type="range" id="g'+i+'" min="-12" max="12" step="0.5" value="0"><span>'+f+'</span></div>'));
+const gain=i=>+$('#g'+i).value;
+const geqStr=()=>GF.map((_,i)=>$('#g'+i).value).join(',');
+let sel=-1;
+function select(i){sel=i;GF.forEach((_,k)=>$('#gc'+k).classList.toggle('sel',k==i));const v=gain(i);$('#bname').textContent=i<0?'Band: --':'Band '+GF[i]+' Hz: '+(v>0?'+':'')+v.toFixed(1)+' dB'}
+function geqShow(){GF.forEach((_,i)=>{const v=gain(i);$('#gv'+i).textContent=v>0?'+'+v:v});$('[name=geq]').value=geqStr();if(sel>=0)select(sel)}
+function setBand(i,v){$('#g'+i).value=Math.max(-12,Math.min(12,Math.round(v*2)/2));geqShow();draw();live()}
+function nudge(d){if(sel<0)return;setBand(sel,d?gain(sel)+d*0.5:0)}
+function geqFlat(){GF.forEach((_,i)=>$('#g'+i).value=0);geqShow();draw();live()}
+GF.forEach((_,i)=>{const e=$('#g'+i);e.oninput=()=>{select(i);geqShow();draw();live()};e.ondblclick=()=>{select(i);setBand(i,0)};e.onfocus=()=>select(i)});
+// Linked crossover: either slider moves both.
+function link(src){const on=$('#xlink').checked;$('[name=crossover_link]').value=on;if(on){const a=$('[name=crossover_hz]'),b=$('[name=crossover_lp_hz]');if(src==b)a.value=b.value;else b.value=a.value}}
+const fmt={gain_q8:v=>v==0?'mute':(v/256).toFixed(2)+'x ('+(20*Math.log10(v/256)).toFixed(1)+' dB)',crossover_hz:v=>v+' Hz',crossover_lp_hz:v=>v+' Hz',subsonic_hz:v=>v<10?'off':v+' Hz',bass_eq_db:v=>v==0?'off':'+'+v+' dB',bass_eq_hz:v=>v+' Hz'};
+const val=k=>+$('[name='+k+']').value;
+function show(){for(const k in fmt)$('#'+k+'_v').textContent=fmt[k](val(k))}
 // Live apply: one request in flight, the latest value is sent when it returns.
 let busy=false,dirty=false;
 async function live(){if(busy){dirty=true;return}busy=true;
-try{do{dirty=false;await post('/api/live',Object.keys(fmt).map(k=>k+'='+$('[name='+k+']').value).join('&'))}while(dirty)}catch(e){}busy=false}
-document.querySelectorAll('[data-live]').forEach(e=>e.oninput=()=>{show();live()});
+try{do{dirty=false;await post('/api/live',Object.keys(fmt).map(k=>k+'='+$('[name='+k+']').value).join('&')+'&geq='+geqStr())}while(dirty)}catch(e){}busy=false}
+document.querySelectorAll('[data-live]').forEach(e=>e.oninput=()=>{link(e);show();draw();live()});
+$('#xlink').onchange=()=>{link();show();draw();live()};
+
+// Frequency response: the firmware's biquads (RBJ cookbook, crossover.rs)
+// evaluated at the current sample rate. A filter is [b0,b1,b2,a1,a2].
+let rate=44100;
+const ID=[1,0,0,0,0];
+function bw(hp,f){const w=2*Math.PI*f/rate,s=Math.sin(w),c=Math.cos(w),al=s/(2*Math.SQRT1_2),a0=1+al,b0=hp?(1+c)/2:(1-c)/2,b1=hp?-(1+c):1-c;return[b0/a0,b1/a0,b0/a0,-2*c/a0,(1-al)/a0]}
+function pk(f,g,q){if(g==0||f>=0.46*rate)return ID;const A=Math.pow(10,g/40),w=2*Math.PI*f/rate,s=Math.sin(w),c=Math.cos(w),al=s/(2*q),a0=1+al/A;return[(1+al*A)/a0,-2*c/a0,(1-al*A)/a0,-2*c/a0,(1-al/A)/a0]}
+// Complex response of a cascade at f: [re,im].
+function resp(fs,f){const w=2*Math.PI*f/rate,c1=Math.cos(w),s1=Math.sin(w),c2=Math.cos(2*w),s2=Math.sin(2*w);let re=1,im=0;
+for(const[b0,b1,b2,a1,a2]of fs){const nr=b0+b1*c1+b2*c2,ni=-(b1*s1+b2*s2),dr=1+a1*c1+a2*c2,di=-(a1*s1+a2*s2),d=dr*dr+di*di,hr=(nr*dr+ni*di)/d,hi=(ni*dr-nr*di)/d;[re,im]=[re*hr-im*hi,re*hi+im*hr]}return[re,im]}
+const dB=([re,im])=>10*Math.log10(re*re+im*im+1e-30);
+const F0=25/Math.pow(2,1/6),F1=20000*Math.pow(2,1/6),Y0=-24,Y1=18;
+function curves(){const mode=$('[name=direct_mode]').value,g=val('gain_q8')/256;
+const eq=GHZ.map((f,i)=>pk(f,gain(i),4.32));
+const hp=bw(true,val('crossover_hz')),lp=bw(false,val('crossover_lp_hz'));const sub=val('subsonic_hz')>=10?[bw(true,val('subsonic_hz')),bw(true,val('subsonic_hz'))]:[];
+const woofer=[lp,lp,...sub,pk(val('bass_eq_hz'),val('bass_eq_db'),0.9)];
+let main,woof,gm=g,gw=g;
+if(mode=='false'){main=[...eq,hp,hp];woof=[...eq,...woofer]}else{main=[];gm=1;woof=mode=='woofer'?woofer:null;gw=1}
+return{eq,main,woof,gm,gw}}
+const cv=$('#cv'),ctx=cv.getContext('2d');let geo;
+function draw(){if(!$('#audio').classList.contains('on'))return;
+const dpr=window.devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;cv.width=W*dpr;cv.height=H*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);
+// The plot spans the full width so it lines up with the slider columns.
+const top=14,bot=H-20,x=f=>W*Math.log(f/F0)/Math.log(F1/F0),y=d=>top+(bot-top)*(Y1-Math.max(Y0,Math.min(Y1,d)))/(Y1-Y0);geo={W,top,bot};
+ctx.fillStyle='#0f1626';ctx.fillRect(0,0,W,H);ctx.font='10px sans-serif';ctx.lineWidth=1;
+for(let d=Y0;d<=Y1;d+=6){ctx.strokeStyle=d==0?'#475569':'#1e293b';ctx.beginPath();ctx.moveTo(0,y(d));ctx.lineTo(W,y(d));ctx.stroke();ctx.fillStyle='#64748b';ctx.fillText((d>0?'+':'')+d+' dB',3,y(d)-2)}
+for(const f of [50,100,200,500,1000,2000,5000,10000]){ctx.strokeStyle='#1e293b';ctx.beginPath();ctx.moveTo(x(f),top);ctx.lineTo(x(f),bot);ctx.stroke();ctx.fillStyle='#64748b';ctx.fillText(f>=1000?f/1000+'k':f,x(f)-8,H-6)}
+GHZ.forEach((f,i)=>{$('#gc'+i).style.opacity=f>=0.46*rate?.35:1;if(i==sel){ctx.fillStyle='rgba(251,191,36,.12)';const w=W/30;ctx.fillRect(w*i,top,w,bot-top)}});
+const c=curves(),N=240,fr=[...Array(N)].map((_,k)=>F0*Math.pow(F1/F0,k/(N-1))).filter(f=>f<rate/2);
+const line=(col,wid,fn)=>{ctx.strokeStyle=col;ctx.lineWidth=wid;ctx.beginPath();fr.forEach((f,k)=>{const v=fn(f);k?ctx.lineTo(x(f),y(v)):ctx.moveTo(x(f),y(v))});ctx.stroke()};
+const sc=([re,im],s)=>[re*s,im*s];
+if($('#c-sum').checked&&c.woof)line('#e2e8f0',1.5,f=>{const m=sc(resp(c.main,f),c.gm),w=sc(resp(c.woof,f),c.gw);return dB([m[0]+w[0],m[1]+w[1]])});
+if($('#c-woof').checked&&c.woof)line('#fb923c',2,f=>dB(sc(resp(c.woof,f),c.gw)));
+if($('#c-main').checked)line('#4ade80',2,f=>dB(sc(resp(c.main,f),c.gm)));
+if($('#c-eq').checked){line('#60a5fa',2.5,f=>dB(resp(c.eq,f)));
+GHZ.forEach((f,i)=>{if(f>=0.46*rate)return;ctx.fillStyle=i==sel?'#fbbf24':'#60a5fa';ctx.beginPath();ctx.arc(x(f),y(gain(i)),i==sel?5:3.5,0,7);ctx.fill()})}
+if($('[name=direct_mode]').value!='false'){ctx.fillStyle='#fbbf24';ctx.fillText('Direct mode: the graphic EQ is not used',W/2-90,top+12)}}
+// Drag on the graph: the column picks the band, the height its gain.
+let drag=false;
+function at(e){const r=cv.getBoundingClientRect(),px=e.clientX-r.left,py=e.clientY-r.top,i=Math.max(0,Math.min(29,Math.floor(px/geo.W*30)));return[i,Y1-(py-geo.top)/(geo.bot-geo.top)*(Y1-Y0)]}
+cv.onpointerdown=e=>{drag=true;cv.setPointerCapture(e.pointerId);const[i,d]=at(e);select(i);setBand(i,d)};
+cv.onpointermove=e=>{if(!drag)return;const[i,d]=at(e);if(i!=sel)select(i);setBand(i,d)};
+cv.onpointerup=cv.onpointercancel=()=>{drag=false};
+cv.ondblclick=e=>{const[i]=at(e);select(i);setBand(i,0)};
+window.onresize=draw;
+
 const h=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const na=v=>v===null?'--':h(v);
 const db=v=>v===null?'--':v==='mute'?'mute':v==='absent'?'not connected':v+' dB';
 const up=t=>{const d=Math.floor(t/86400),h=Math.floor(t%86400/3600),m=Math.floor(t%3600/60);return(d?d+'d ':'')+h+'h '+m+'m'};
+const modeName=m=>({direct:'Direct',direct_woofer:'Direct + woofer'}[m]||'2.1');
 async function stat(){try{const r=await fetch('/api/status');if(r.status==401){location='/login';return}if(!r.ok)return;const s=await r.json();
+if(s.rate&&s.rate!=rate){rate=s.rate;draw()}
+$('#now').textContent=(s.bt_connected?(s.playing?'playing':'connected'):'not connected')+(s.rate?' / '+s.rate+' Hz':'')+' / '+modeName(s.mode)+' / '+db(s.vol_main);
 const rows=[['Time',na(s.time)],['Uptime',up(s.uptime_s)],
 ['WiFi',na(s.ip)+' / '+h(s.ssid)+' / '+na(s.rssi)+' dBm'],
 ['Bluetooth',s.bt_connected?(s.playing?'playing':'connected'):'not connected'],
 ['Sample rate',s.rate?s.rate+' Hz':'--'],
+['Mode',modeName(s.mode)],
 ['Volume',db(s.vol_main)+' main / '+db(s.vol_woofer)+' woofer'],
 ['Amplifier',s.amp_fault?'<span class="bad">FAULT</span>':'OK'],
 ['USB PD',s.pd_mv===null?'--':(s.pd_mv/1000).toFixed(2)+' V, '+(s.pd_ma/1000).toFixed(3)+' A (set '+(s.pd_set_mv/1000).toFixed(1)+' V)'+(s.pd_fault?' <span class="bad">'+h(s.pd_fault)+'</span>':'')],
 ['Heap',s.heap_free+' bytes free (min '+s.heap_min+')'],['Firmware','v'+s.version]];
 $('#st').innerHTML=rows.map(([k,v])=>'<dt>'+k+'</dt><dd>'+v+'</dd>').join('')}catch(e){}}
-async function bt(){try{const r=await fetch('/api/bt');if(!r.ok)return;const b=await r.json();
+async function bt(){if(location.hash!='#device')return;try{const r=await fetch('/api/bt');if(!r.ok)return;const b=await r.json();
 $('#bt').innerHTML=b.devices.length?b.devices.map((d,i)=>'<div style="display:flex;align-items:center;gap:8px;margin:4px 0"><span style="flex:1">'+(d.name?h(d.name):'(unknown)')+' <span style="color:#94a3b8">'+d.addr+'</span>'+(d.connected?' <b style="color:#4ade80">connected</b>':'')+(i==0?' <span style="color:#93c5fd">last</span>':'')+'</span><button type="button" class="d" style="margin:0;padding:5px 10px" onclick="unpair(\''+d.addr+'\')">Remove</button></div>').join(''):'No paired devices';
 $('#pair').textContent=b.pairing_s===null?(b.devices.length?'Not discoverable (paired devices can connect).':'Discoverable (no paired device yet).'):'Discoverable for pairing: '+b.pairing_s+' s left'}catch(e){}}
 async function pair(){await post('/api/bt/pair');bt()}
 async function unpair(a){if(confirm('Remove '+a+'?')){await post('/api/bt/remove','addr='+a);bt()}}
 $('#f').onsubmit=async e=>{e.preventDefault();alert(await post('/api/config',new URLSearchParams(new FormData(e.target)).toString()))};
-load();stat();bt();setInterval(()=>{stat();bt()},5000);
-</script></body></html>"#;
+window.addEventListener('hashchange',bt);
+tab();load();stat();bt();setInterval(()=>{stat();bt()},5000);
+</script></body></html>"##;
 
 /// Entity tag of the main page: FNV-1a hash of its text.
 fn page_etag() -> String {
@@ -205,7 +324,9 @@ fn config_json(cfg: &Config) -> String {
         ("web_user", &cfg.web_user), ("bt_name", &cfg.bt_name), ("gain_q8", &cfg.gain_q8),
         ("vol_range_db", &cfg.vol_range_db), ("pd_max_mv", &cfg.pd_max_mv),
         ("subsonic_hz", &cfg.subsonic_hz), ("crossover_hz", &cfg.crossover_hz),
+        ("crossover_lp_hz", &cfg.crossover_lp_hz), ("crossover_link", &cfg.crossover_link),
         ("bass_eq_hz", &cfg.bass_eq_hz), ("bass_eq_db", &cfg.bass_eq_db),
+        ("direct_mode", &cfg.direct_mode), ("geq", &cfg.geq),
     ]
     .iter()
     .map(|(k, v)| format!("\"{k}\":\"{}\"", json_escape(v)))
@@ -231,13 +352,18 @@ fn status_json(cfg: &Config) -> String {
         concat!(
             "{{\"time\":{},\"uptime_s\":{},\"heap_free\":{},\"heap_min\":{},\"version\":\"{}\",",
             "\"ip\":{},\"ssid\":\"{}\",\"rssi\":{},",
-            "\"bt_connected\":{},\"playing\":{},\"rate\":{},\"vol_main\":{},\"vol_woofer\":{},\"amp_fault\":{},",
+            "\"bt_connected\":{},\"playing\":{},\"rate\":{},\"mode\":\"{}\",\"vol_main\":{},\"vol_woofer\":{},\"amp_fault\":{},",
             "\"pd_set_mv\":{},\"pd_mv\":{},\"pd_ma\":{},\"pd_fault\":{}}}"
         ),
         opt(crate::clock::display()), uptime, free, min, env!("CARGO_PKG_VERSION"),
         opt(ip), json_escape(&cfg.wifi_ssid), num(rssi),
         crate::BT_CONNECTED.load(Ordering::Relaxed), crate::PLAYING.load(Ordering::Relaxed),
         if rate == 0 { "null".to_string() } else { rate.to_string() },
+        match crate::MODE.load(Ordering::Relaxed) {
+            crate::MODE_DIRECT => "direct",
+            crate::MODE_DIRECT_WOOFER => "direct_woofer",
+            _ => "2.1",
+        },
         volume(0), volume(1), crate::amp_fault(),
         crate::usbpd::output_mv(),
         pd.as_ref().map_or("null".to_string(), |r| r.voltage_mv.to_string()),
@@ -388,8 +514,18 @@ pub fn start(cfg: Arc<Mutex<Config>>) -> anyhow::Result<EspHttpServer<'static>> 
             if let Some(v) = form.get("pd_max_mv") { c.pd_max_mv = clamped(v, 5000, 24000, 24000); }
             if let Some(v) = form.get("subsonic_hz") { c.subsonic_hz = clamped(v, 0, 100, 30); }
             if let Some(v) = form.get("crossover_hz") { c.crossover_hz = clamped(v, 50, 300, 150); }
+            if let Some(v) = form.get("crossover_lp_hz") { c.crossover_lp_hz = clamped(v, 50, 300, 150); }
+            if let Some(v) = form.get("crossover_link") {
+                c.crossover_link = if v == "false" { "false" } else { "true" }.to_string();
+            }
             if let Some(v) = form.get("bass_eq_hz") { c.bass_eq_hz = clamped(v, 30, 150, 60); }
             if let Some(v) = form.get("bass_eq_db") { c.bass_eq_db = clamped(v, 0, 12, 6); }
+            if let Some(v) = form.get("geq") {
+                c.geq = crate::config::format_geq(&crate::config::parse_geq(v));
+            }
+            if let Some(v) = form.get("direct_mode") {
+                c.direct_mode = match v.as_str() { "true" | "woofer" => v.as_str(), _ => "false" }.to_string();
+            }
             (c.save(), c.clone())
         };
 
@@ -398,15 +534,17 @@ pub fn start(cfg: Arc<Mutex<Config>>) -> anyhow::Result<EspHttpServer<'static>> 
         crate::set_gain_q8(snapshot.gain_q8());
         crate::set_vol_range_db(snapshot.vol_range_db());
         crate::set_subsonic_hz(snapshot.subsonic_hz());
-        crate::set_crossover_hz(snapshot.crossover_hz());
+        crate::set_crossover_hz(snapshot.crossover_hz(), snapshot.crossover_lp_hz());
         crate::set_bass_eq(snapshot.bass_eq_hz(), snapshot.bass_eq_db());
+        crate::set_mode(snapshot.mode());
+        crate::set_geq(&snapshot.geq());
         crate::syslog::apply(&snapshot);
 
         if ok {
             info!("web: settings saved");
             request
                 .into_response(200, Some("OK"), &[("Content-Type", "text/plain; charset=UTF-8")])?
-                .write_all(b"Saved. Gain, volume range, crossover, subsonic filter, bass EQ, time zone and syslog are applied now; WiFi, network, name, USB PD and account need a reboot.")?;
+                .write_all(b"Saved. Processing mode, gain, graphic EQ, volume range, crossover, subsonic filter, bass EQ, time zone and syslog are applied now; WiFi, network, name, USB PD and account need a reboot.")?;
         } else {
             warn!("web: settings not saved to NVS");
             request.into_status_response(500)?.write_all(b"NVS write error")?;
@@ -434,7 +572,7 @@ pub fn start(cfg: Arc<Mutex<Config>>) -> anyhow::Result<EspHttpServer<'static>> 
             request.into_status_response(401)?.write_all(b"Unauthorized")?;
             return Ok::<(), anyhow::Error>(());
         }
-        let len = (request.content_len().unwrap_or(0) as usize).min(256);
+        let len = (request.content_len().unwrap_or(0) as usize).min(512);
         let mut buf = vec![0u8; len];
         request.read_exact(&mut buf).unwrap_or(());
         let form = parse_form(&String::from_utf8_lossy(&buf));
@@ -442,14 +580,26 @@ pub fn start(cfg: Arc<Mutex<Config>>) -> anyhow::Result<EspHttpServer<'static>> 
         if let Some(v) = num("gain_q8", 1024) {
             crate::set_gain_q8(v as i32);
         }
-        if let Some(v) = num("crossover_hz", 300) {
-            crate::set_crossover_hz(v.max(50) as u32);
+        if let Some(hp) = num("crossover_hz", 300) {
+            // Without a low-pass value (linked) both use the high-pass one.
+            let lp = num("crossover_lp_hz", 300).unwrap_or(hp);
+            crate::set_crossover_hz(hp.max(50) as u32, lp.max(50) as u32);
         }
         if let (Some(hz), Some(db)) = (num("bass_eq_hz", 150), num("bass_eq_db", 12)) {
             crate::set_bass_eq(hz.max(30) as u32, db as u32);
         }
         if let Some(v) = num("subsonic_hz", 100) {
             crate::set_subsonic_hz(if v < 10 { 0 } else { v as u32 });
+        }
+        if let Some(v) = form.get("geq") {
+            crate::set_geq(&crate::config::parse_geq(v));
+        }
+        if let Some(v) = form.get("direct_mode") {
+            crate::set_mode(match v.as_str() {
+                "true" => crate::MODE_DIRECT,
+                "woofer" => crate::MODE_DIRECT_WOOFER,
+                _ => crate::MODE_21,
+            });
         }
         request.into_ok_response()?.write_all(b"OK")?;
         Ok(())

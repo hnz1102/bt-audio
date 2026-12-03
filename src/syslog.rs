@@ -128,6 +128,7 @@ pub fn apply(cfg: &Config) {
     // The messages from before forwarding began never reached the server, so
     // report the supply output now that it can.
     if previous != Some(addr) {
+        crate::crash::log_report();
         crate::usbpd::log_status();
     }
 }

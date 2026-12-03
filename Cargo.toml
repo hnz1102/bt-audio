@@ -9,6 +9,11 @@ license = "MIT"
 [profile.release]
 opt-level = "s"
 
+# The audio path (render, filters) runs per sample: optimise this crate for
+# speed; the dependencies stay optimised for size.
+[profile.release.package.bt-audio]
+opt-level = 3
+
 [profile.dev]
 debug = true
 opt-level = "z"

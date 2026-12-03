@@ -229,3 +229,10 @@ int bt_shim_adc_read_avg(int gpio, int samples)
     }
     return sum / samples;
 }
+
+#include "dsps_biquad.h"
+
+esp_err_t bt_shim_biquad(const float *in, float *out, int len, float *coef, float *w)
+{
+    return dsps_biquad_f32_ae32(in, out, len, coef, w);
+}

@@ -19,7 +19,7 @@
 
 use std::ffi::CString;
 use std::slice;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI8, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -37,6 +37,7 @@ use log::{error, info, warn};
 mod bt;
 mod clock;
 mod config;
+mod crash;
 mod crossover;
 mod net;
 mod syslog;
@@ -44,12 +45,16 @@ mod usbpd;
 mod web;
 
 const DEFAULT_SAMPLE_RATE: u32 = 44_100;
-// Crossover frequency between the main speakers and the woofer, Hz. Set from
-// the `crossover_hz` setting; the writer thread picks up changes.
+// Crossover between the main speakers and the woofer, Hz: the main high-pass
+// and the woofer low-pass (the same unless unlinked in the web UI). Set from
+// the `crossover_hz` / `crossover_lp_hz` settings; the writer thread picks up
+// changes.
 static CROSSOVER_HZ: AtomicU32 = AtomicU32::new(150);
+static CROSSOVER_LP_HZ: AtomicU32 = AtomicU32::new(150);
 
-pub fn set_crossover_hz(hz: u32) {
-    CROSSOVER_HZ.store(hz, Ordering::Relaxed);
+pub fn set_crossover_hz(hp_hz: u32, lp_hz: u32) {
+    CROSSOVER_HZ.store(hp_hz, Ordering::Relaxed);
+    CROSSOVER_LP_HZ.store(lp_hz, Ordering::Relaxed);
 }
 // Subsonic high-pass on the woofer in Hz (0 = off): below this the woofer
 // cannot play, and the content only makes the cone buzz at high volume. Set
@@ -66,8 +71,61 @@ pub fn set_bass_eq(hz: u32, db: u32) {
     BASS_EQ_DB.store(db, Ordering::Relaxed);
 }
 
+// Graphic EQ band gains in 0.5 dB units (25 Hz band first), from the `geq`
+// setting; the writer thread picks up changes.
+static GEQ_HALF_DB: [AtomicI8; 30] = [const { AtomicI8::new(0) }; 30];
+
+pub fn set_geq(gains_db: &[f32; 30]) {
+    for (a, g) in GEQ_HALF_DB.iter().zip(gains_db) {
+        a.store((g * 2.0).round().clamp(-24.0, 24.0) as i8, Ordering::Relaxed);
+    }
+}
+
 pub fn set_subsonic_hz(hz: u32) {
     SUBSONIC_HZ.store(hz, Ordering::Relaxed);
+}
+
+// Processing mode, set from the `direct_mode` setting; switching crossfades
+// over one packet.
+// - MODE_21: 2.1 crossover, filters, EQ and limiters.
+// - MODE_DIRECT: the Bluetooth PCM goes to the main amplifier's L/R with only
+//   the main volume applied (no software gain, crossover, filters, EQ or
+//   limiter); the woofer is silent. At full volume the samples pass bit for
+//   bit.
+// - MODE_DIRECT_WOOFER: L/R as in MODE_DIRECT, and the woofer plays the
+//   (L+R)/2 low-pass with the subsonic filter, bass EQ, bass knob and limiter
+//   as in 2.1 (without the software gain, so it keeps its level against the
+//   direct L/R). Needs split I2S slots; otherwise it is MODE_DIRECT.
+pub const MODE_21: u8 = 0;
+pub const MODE_DIRECT: u8 = 1;
+pub const MODE_DIRECT_WOOFER: u8 = 2;
+pub static MODE: AtomicU8 = AtomicU8::new(MODE_21);
+
+pub fn set_mode(mode: u8) {
+    if MODE.swap(mode, Ordering::Relaxed) != mode {
+        info!(
+            "audio: {}",
+            match mode {
+                MODE_DIRECT => "direct mode (L/R only, volume only)",
+                MODE_DIRECT_WOOFER => "direct mode with woofer (L/R direct, woofer low-pass)",
+                _ => "2.1 mode (crossover)",
+            }
+        );
+    }
+}
+
+/// Main L/R bypass the processing (either direct mode).
+fn main_direct() -> bool {
+    MODE.load(Ordering::Relaxed) != MODE_21
+}
+
+/// The woofer plays (2.1, or direct with woofer on split slots).
+fn woofer_on() -> bool {
+    match MODE.load(Ordering::Relaxed) {
+        MODE_21 => true,
+        MODE_DIRECT_WOOFER => SPLIT_WOOFER,
+        _ => false,
+    }
 }
 
 // Software gain in Q8 fixed point (256 = 1.0x). Samples are clamped, so large
@@ -140,14 +198,17 @@ const POT_TAPER_MID: f32 = 0.5;
 // KNOB_UNMUTE_MARGIN, so noise around the threshold cannot switch the sound
 // on and off. Until the knob has been at its stop the floor is
 // KNOB_FLOOR_DEFAULT, above the expected stop reading. The ADC saturates near
-// ADC_MAX.
+// ADC_MAX. At the stop the reading still wanders about 35 counts above the
+// floor (the floor is its lowest value), so the mute point sits above that
+// band and the unmute point a further 40 counts up (more than
+// KNOB_RAW_HYSTERESIS): a knob left at its stop never toggles the mute.
 const KNOB_FLOOR_DEFAULT: i32 = 500;
 // Readings below this are not learned as the floor: with the 1 kOhm fitted
 // the stop never reads this low, so it can only be a glitch (or a pot
 // without the resistor, which then still mutes below KNOB_FLOOR_MIN + margin).
 const KNOB_FLOOR_MIN: i32 = 100;
-const KNOB_MUTE_MARGIN: i32 = 20;
-const KNOB_UNMUTE_MARGIN: i32 = 45;
+const KNOB_MUTE_MARGIN: i32 = 60;
+const KNOB_UNMUTE_MARGIN: i32 = 100;
 // A learned floor is written to NVS once it is this far below the stored one.
 const KNOB_FLOOR_SAVE_STEP: i32 = 4;
 // Knob movement (fraction of the rotation) needed before the volume follows.
@@ -226,9 +287,11 @@ static AUDIO_TX: OnceLock<SyncSender<Msg>> = OnceLock::new();
 fn main() -> Result<()> {
     link_patches();
     syslog::init();
+    crash::install();
 
     // Bluetooth and the settings are stored in NVS.
     let _nvs = EspDefaultNvsPartition::take()?;
+    crash::collect();
     let cfg = Arc::new(Mutex::new(config::Config::load()));
     let (device_name, pd_max_mv) = {
         let c = cfg.lock().unwrap();
@@ -236,8 +299,10 @@ fn main() -> Result<()> {
         set_gain_q8(c.gain_q8());
         set_vol_range_db(c.vol_range_db());
         set_subsonic_hz(c.subsonic_hz());
-        set_crossover_hz(c.crossover_hz());
+        set_crossover_hz(c.crossover_hz(), c.crossover_lp_hz());
         set_bass_eq(c.bass_eq_hz(), c.bass_eq_db());
+        set_mode(c.mode());
+        set_geq(&c.geq());
         (c.bt_name.clone(), c.pd_max_mv())
     };
 
@@ -278,6 +343,23 @@ fn main() -> Result<()> {
         .stack_size(4096)
         .spawn(controls_loop)?;
 
+    // Audio path benchmark on the writer's core and priority, in its own
+    // thread: it needs more stack than the writer has, and only once.
+    let heap_before = unsafe { esp_get_free_heap_size() };
+    ThreadSpawnConfiguration { name: Some(b"bench\0"), pin_to_core: Some(Core::Core1), priority: 15, ..Default::default() }
+        .set()?;
+    let bench = thread::Builder::new().stack_size(16 * 1024).spawn(render_bench);
+    ThreadSpawnConfiguration::default().set()?;
+    if bench?.join().is_err() {
+        warn!("bench: panicked");
+    }
+    // The idle task frees the finished thread's stack.
+    thread::sleep(Duration::from_millis(50));
+    crash::remember(&format!(
+        "bench: free heap {heap_before} bytes before, {} after",
+        unsafe { esp_get_free_heap_size() }
+    ));
+
     let (tx, rx) = sync_channel::<Msg>(QUEUE_SLOTS);
     AUDIO_TX.set(tx).ok();
     // Bluetooth and WiFi run on CPU0 at high priority; a burst of packets kept
@@ -288,6 +370,8 @@ fn main() -> Result<()> {
     let writer = thread::Builder::new().stack_size(4096).spawn(move || i2s_writer(rx));
     ThreadSpawnConfiguration::default().set()?;
     writer?;
+    thread::sleep(Duration::from_millis(50));
+    crash::remember(&format!("heap: {} bytes free after the audio writer started", unsafe { esp_get_free_heap_size() }));
 
     esp!(unsafe { bt_shim_controller_start() })?;
     esp!(unsafe { esp_bluedroid_init() })?;
@@ -326,6 +410,14 @@ fn drop_packet(reason: usize) {
         DROP_HEAP_FREE.fetch_min(unsafe { esp_get_free_heap_size() }, Ordering::Relaxed);
     }
 }
+/// Time spent in `render` since the last log: total µs, frames rendered, and
+/// the slowest packet (µs and its frames). Logged every minute while playing,
+/// as the share of real time on CPU1 and cycles per stereo frame.
+static RENDER_US: AtomicU32 = AtomicU32::new(0);
+static RENDER_FRAMES: AtomicU32 = AtomicU32::new(0);
+static RENDER_MAX: AtomicU32 = AtomicU32::new(0);
+static RENDER_MAX_FRAMES: AtomicU32 = AtomicU32::new(0);
+
 /// Samples at which the main / woofer limiter turned the level down.
 static LIMITED: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 
@@ -640,7 +732,15 @@ fn volume_targets(master: Option<f32>, bass: Option<f32>) -> (Option<f32>, Optio
         };
         w.clamp(full, 254.0)
     });
-    if SPLIT_WOOFER {
+    if !woofer_on() {
+        // L/R only: the woofer gets digital silence. With split slots its
+        // register stays as for the main amplifier, so switching back does not
+        // click; with shared 16-bit data it plays the same signal and is muted.
+        set(&MAIN_VOL_GAIN, &VOLUME[0], main);
+        set(&WOOFER_VOL_GAIN, &VOLUME[1], None);
+        let woofer_reg = if SPLIT_WOOFER { main.map(|_| top) } else { None };
+        (main.map(|_| top), woofer_reg)
+    } else if SPLIT_WOOFER {
         set(&MAIN_VOL_GAIN, &VOLUME[0], main);
         set(&WOOFER_VOL_GAIN, &VOLUME[1], woofer);
         (main.map(|_| top), woofer.map(|_| top))
@@ -700,6 +800,25 @@ fn controls_loop() {
                 info!(
                     "audio: limiter engaged on {main} main / {woofer} woofer samples in the last {} s",
                     PD_LOG_INTERVAL.as_secs()
+                );
+            }
+            let (us, frames) = (RENDER_US.swap(0, Ordering::Relaxed), RENDER_FRAMES.swap(0, Ordering::Relaxed));
+            let (max_us, max_frames) = (RENDER_MAX.swap(0, Ordering::Relaxed), RENDER_MAX_FRAMES.swap(0, Ordering::Relaxed));
+            let rate = SAMPLE_RATE.load(Ordering::Relaxed);
+            if frames > 0 && rate > 0 {
+                let audio_us = frames as f64 * 1e6 / rate as f64;
+                let mhz = esp_idf_svc::sys::CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ as f64;
+                info!(
+                    "audio: render {:.1}% of CPU1 ({:.0} cycles/frame at {} MHz, {} Hz, {}); slowest packet {max_us} us for {max_frames} frames",
+                    us as f64 * 100.0 / audio_us,
+                    us as f64 * mhz / frames as f64,
+                    mhz,
+                    rate,
+                    match MODE.load(Ordering::Relaxed) {
+                        MODE_DIRECT => "direct",
+                        MODE_DIRECT_WOOFER => "direct + woofer",
+                        _ => "2.1",
+                    }
                 );
             }
             // The DMA also underruns while idle or filling the buffer; count
@@ -769,6 +888,78 @@ static PLAY_UNDERRUNS: AtomicU32 = AtomicU32::new(0);
 
 /// Takes packets from the BT task, holds PREFILL_MS of them before playing,
 /// and renders them to the I2S DMA.
+/// Boot benchmark of the audio path, run once on the writer's core (CPU1) and
+/// priority before playback: `render` in each mode and a 30-band graphic EQ on a fixed
+/// noise signal. The minimum of several runs is the cost without interrupts.
+/// Results go to the log and again to syslog once it starts.
+fn render_bench() {
+    const FRAMES: usize = 1024;
+    const RUNS: usize = 12;
+    let rate = DEFAULT_SAMPLE_RATE;
+    let mhz = esp_idf_svc::sys::CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ as f64;
+    // Pseudo-random stereo noise at about -12 dBFS.
+    let mut seed = 0x2468_ace1u32;
+    let mut pcm = Vec::with_capacity(FRAMES * 4);
+    for _ in 0..FRAMES * 2 {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        pcm.extend_from_slice(&((seed >> 16) as i16 / 4).to_le_bytes());
+    }
+    let now = || unsafe { esp_timer_get_time() };
+    let report = |name: &str, best: i64, avg: i64| {
+        let cycles = best as f64 * mhz / FRAMES as f64;
+        let line = format!(
+            "bench: {name}: {cycles:.0} cycles/frame, {:.1}% of CPU1 at 44.1 kHz ({:.1}% at 48 kHz); {best} us best, {avg} us avg per {FRAMES} frames at {mhz} MHz",
+            best as f64 * 100.0 / (FRAMES as f64 * 1e6 / 44_100.0),
+            best as f64 * 100.0 / (FRAMES as f64 * 1e6 / 48_000.0),
+        );
+        crash::remember(&line);
+    };
+    let time = |f: &mut dyn FnMut()| {
+        let (mut best, mut total) = (i64::MAX, 0);
+        for _ in 0..RUNS {
+            let t0 = now();
+            f();
+            let dt = now() - t0;
+            best = best.min(dt);
+            total += dt;
+        }
+        (best, total / RUNS as i64)
+    };
+
+    let saved_mode = MODE.load(Ordering::Relaxed);
+    let mut out = Vec::with_capacity(FRAMES * 8);
+    let mut buf = crossover::Buffers::new();
+    for (name, mode, with_eq) in [
+        ("render direct", MODE_DIRECT, true),
+        ("render 2.1 + graphic EQ (30 bands)", MODE_21, true),
+        ("render 2.1 without graphic EQ", MODE_21, false),
+        ("render direct + woofer", MODE_DIRECT_WOOFER, true),
+    ] {
+        // Set without the mode log; restored below, before playback starts.
+        MODE.store(mode, Ordering::Relaxed);
+        let mut xover = crossover::Crossover::new(150, 150, 30, rate);
+        let mut geq = crossover::GraphicEq::new(rate);
+        // Some bands moved, as in use (the cost does not depend on it).
+        let mut gains = [0.0; 30];
+        (gains[3], gains[12], gains[25]) = (4.0, -3.0, 2.5);
+        geq.set_gains(&gains);
+        let mut lm = crossover::Limiter::new(rate, crossover::CEILING);
+        let mut lw = crossover::Limiter::new(rate, crossover::CEILING);
+        let mut st = RenderState::new();
+        let mut run = |out: &mut Vec<u8>| {
+            out.clear();
+            render(&pcm, out, Some(&mut xover), with_eq.then_some(&mut *geq), &mut buf, &mut st, &mut lm, &mut lw);
+        };
+        // The first run settles the mode crossfade.
+        run(&mut out);
+        let (best, avg) = time(&mut || run(&mut out));
+        report(name, best, avg);
+    }
+    MODE.store(saved_mode, Ordering::Relaxed);
+}
+
 fn i2s_writer(rx: std::sync::mpsc::Receiver<Msg>) {
     // Without the woofer amplifier the main one plays the full range.
     let woofer = SPLIT_WOOFER && AMP_PRESENT[1].load(Ordering::Relaxed);
@@ -779,7 +970,14 @@ fn i2s_writer(rx: std::sync::mpsc::Receiver<Msg>) {
     }
     let mut w = Writer {
         woofer,
-        xover: crossover::Crossover::new(CROSSOVER_HZ.load(Ordering::Relaxed), SUBSONIC_HZ.load(Ordering::Relaxed), DEFAULT_SAMPLE_RATE),
+        xover: crossover::Crossover::new(
+            CROSSOVER_HZ.load(Ordering::Relaxed),
+            CROSSOVER_LP_HZ.load(Ordering::Relaxed),
+            SUBSONIC_HZ.load(Ordering::Relaxed),
+            DEFAULT_SAMPLE_RATE,
+        ),
+        geq: crossover::GraphicEq::new(DEFAULT_SAMPLE_RATE),
+        buf: crossover::Buffers::new(),
         limit_main: crossover::Limiter::new(DEFAULT_SAMPLE_RATE, crossover::CEILING),
         limit_woofer: crossover::Limiter::new(DEFAULT_SAMPLE_RATE, crossover::CEILING),
         out: Vec::new(),
@@ -838,6 +1036,8 @@ fn i2s_writer(rx: std::sync::mpsc::Receiver<Msg>) {
 struct Writer {
     woofer: bool,
     xover: crossover::Crossover,
+    geq: Box<crossover::GraphicEq>,
+    buf: Box<crossover::Buffers>,
     limit_main: crossover::Limiter,
     limit_woofer: crossover::Limiter,
     out: Vec<u8>,
@@ -848,22 +1048,34 @@ impl Writer {
     /// Renders one packet and writes it to the DMA (blocks while it is full).
     fn play(&mut self, data: Vec<u8>) {
         QUEUED_BYTES.fetch_sub(data.len(), Ordering::Relaxed);
-        self.xover.set_freq(CROSSOVER_HZ.load(Ordering::Relaxed));
+        self.xover.set_freq(CROSSOVER_HZ.load(Ordering::Relaxed), CROSSOVER_LP_HZ.load(Ordering::Relaxed));
         self.xover.set_subsonic(SUBSONIC_HZ.load(Ordering::Relaxed));
         self.xover.set_eq(BASS_EQ_HZ.load(Ordering::Relaxed), BASS_EQ_DB.load(Ordering::Relaxed));
+        self.geq.set_gains(&GEQ_HALF_DB.each_ref().map(|g| g.load(Ordering::Relaxed) as f32 * 0.5));
         self.out.clear();
         if self.out.try_reserve(data.len() * 2).is_err() {
             drop_packet(DROP_HEAP);
             return;
         }
+        let t0 = unsafe { esp_timer_get_time() };
         render(
             &data,
             &mut self.out,
             self.woofer.then_some(&mut self.xover),
+            Some(&mut self.geq),
+            &mut self.buf,
             &mut self.state,
             &mut self.limit_main,
             &mut self.limit_woofer,
         );
+        let us = (unsafe { esp_timer_get_time() } - t0) as u32;
+        let frames = (data.len() / 4) as u32;
+        RENDER_US.fetch_add(us, Ordering::Relaxed);
+        RENDER_FRAMES.fetch_add(frames, Ordering::Relaxed);
+        if us > RENDER_MAX.load(Ordering::Relaxed) {
+            RENDER_MAX.store(us, Ordering::Relaxed);
+            RENDER_MAX_FRAMES.store(frames, Ordering::Relaxed);
+        }
         LIMITED[0].fetch_add(std::mem::take(&mut self.limit_main.engaged), Ordering::Relaxed);
         LIMITED[1].fetch_add(std::mem::take(&mut self.limit_woofer.engaged), Ordering::Relaxed);
         drop(data);
@@ -882,6 +1094,7 @@ impl Writer {
             warn!("i2s set rate {rate} failed: {e}");
         }
         self.xover.set_rate(rate);
+        self.geq.set_rate(rate);
         self.limit_main.set_rate(rate);
         self.limit_woofer.set_rate(rate);
     }
@@ -894,11 +1107,20 @@ struct RenderState {
     gains: [f32; 3],
     // Dither noise generator (xorshift32).
     rng: u32,
+    // Mixes reached at the end of the previous packet: main L/R (0 = 2.1
+    // processing, 1 = direct) and woofer (0 = silent, 1 = playing).
+    direct: f32,
+    woofer: f32,
 }
 
 impl RenderState {
     fn new() -> Self {
-        Self { gains: [GAIN_Q8.load(Ordering::Relaxed) as f32 / 256.0, 0.0, 0.0], rng: 0x1234_5678 }
+        Self {
+            gains: [GAIN_Q8.load(Ordering::Relaxed) as f32 / 256.0, 0.0, 0.0],
+            rng: 0x1234_5678,
+            direct: if main_direct() { 1.0 } else { 0.0 },
+            woofer: if woofer_on() { 1.0 } else { 0.0 },
+        }
     }
 
     /// TPDF dither, -1..+1 LSB.
@@ -915,14 +1137,21 @@ impl RenderState {
 }
 
 /// Converts interleaved little-endian 16-bit stereo PCM into I2S slots:
-/// input gain, crossover, digital volume (main / woofer), limiters, then
-/// dithered rounding to 16 bits. With SPLIT_WOOFER each 32-bit slot carries
-/// the main sample in the upper and the woofer sample in the lower half;
-/// otherwise plain 16-bit stereo.
+/// graphic EQ, crossover, input gain, digital volume (main / woofer),
+/// limiters, then dithered rounding to 16 bits. With SPLIT_WOOFER each 32-bit
+/// slot carries the main sample in the upper and the woofer sample in the
+/// lower half; otherwise plain 16-bit stereo.
+///
+/// The filters run per block of up to crossover::BLOCK frames (esp-dsp, see
+/// crossover.rs); gains, volumes and the mode crossfade ramp per sample over
+/// the whole packet.
+#[allow(clippy::too_many_arguments)]
 fn render(
     pcm: &[u8],
     out: &mut Vec<u8>,
     mut xover: Option<&mut crossover::Crossover>,
+    mut geq: Option<&mut crossover::GraphicEq>,
+    buf: &mut crossover::Buffers,
     st: &mut RenderState,
     limit_main: &mut crossover::Limiter,
     limit_woofer: &mut crossover::Limiter,
@@ -937,30 +1166,86 @@ fn render(
     let start = std::mem::replace(&mut st.gains, target);
     let frames = (pcm.len() / 4).max(1) as f32;
     let step = [0, 1, 2].map(|k| (target[k] - start[k]) / frames);
+    // Mode switch: crossfade the main L/R between the 2.1 processing and the
+    // plain L/R, and fade the woofer in or out, over the packet.
+    let d_target = if main_direct() { 1.0 } else { 0.0 };
+    let d_start = std::mem::replace(&mut st.direct, d_target);
+    let d_step = (d_target - d_start) / frames;
+    let w_target = if woofer_on() { 1.0 } else { 0.0 };
+    let w_start = std::mem::replace(&mut st.woofer, w_target);
+    let w_step = (w_target - w_start) / frames;
+    // The 2.1 main path is used somewhere in this packet (graphic EQ and
+    // high-pass), and the crossover is needed (main or woofer); plain direct
+    // runs no filter at all.
+    let main_21 = d_start < 1.0 || d_target < 1.0;
+    let filters = main_21 || w_start > 0.0 || w_target > 0.0;
+    // Direct at full volume: the main samples pass unchanged (no dither).
+    let bit_perfect = d_start == 1.0 && d_target == 1.0 && start[1] == 1.0 && target[1] == 1.0;
     // Round to the nearest 16-bit value (floor of x + 0.5, kept positive).
     let q = |v: f32| ((v.clamp(-32768.0, 32767.0) + 32768.5) as i32 - 32768).min(32767);
-    for (i, f) in pcm.chunks_exact(4).enumerate() {
-        let n = (i + 1) as f32;
-        let [gain, vol_main, vol_woofer] = [0, 1, 2].map(|k| start[k] + step[k] * n);
-        let (li, ri) = (i16::from_le_bytes([f[0], f[1]]) as i32, i16::from_le_bytes([f[2], f[3]]) as i32);
-        let (l, r) = (li as f32 * gain, ri as f32 * gain);
-        let (ml, mr, w) = match xover.as_deref_mut() {
-            Some(x) => x.run(l, r),
-            None => (l, r, 0.0),
-        };
-        let (ml, mr, w) = (ml * vol_main, mr * vol_main, w * vol_woofer);
-        let gm = limit_main.gain(ml.abs().max(mr.abs()));
-        let gw = limit_woofer.gain(w.abs());
-        let mli = q(ml * gm + st.dither());
-        let mri = q(mr * gm + st.dither());
-        let wi = q(w * gw + st.dither());
-        let word = |v: i32| v as i16 as u16 as u32;
-        if SPLIT_WOOFER {
-            out.extend_from_slice(&((word(mli) << 16) | word(wi)).to_le_bytes());
-            out.extend_from_slice(&((word(mri) << 16) | word(wi)).to_le_bytes());
-        } else {
-            out.extend_from_slice(&(mli as i16).to_le_bytes());
-            out.extend_from_slice(&(mri as i16).to_le_bytes());
+    let word = |v: i32| v as i16 as u16 as u32;
+    let sample = |f: &[u8], c: usize| i16::from_le_bytes([f[2 * c], f[2 * c + 1]]) as i32;
+
+    for (block, chunk) in pcm.chunks(4 * crossover::BLOCK).enumerate() {
+        let n = chunk.len() / 4;
+        let first = block * crossover::BLOCK;
+        if filters {
+            for (i, f) in chunk.chunks_exact(4).enumerate() {
+                (buf.l[i], buf.r[i]) = (sample(f, 0) as f32, sample(f, 1) as f32);
+            }
+            // The graphic EQ belongs to the 2.1 path; with direct + woofer the
+            // woofer takes the unequalised signal.
+            if main_21 {
+                if let Some(eq) = geq.as_deref_mut() {
+                    eq.run(&mut buf.l[..n], &mut buf.r[..n]);
+                }
+            }
+            match xover.as_deref_mut() {
+                Some(x) => x.run(buf, n),
+                None => {
+                    buf.hl[..n].copy_from_slice(&buf.l[..n]);
+                    buf.hr[..n].copy_from_slice(&buf.r[..n]);
+                    buf.w[..n].fill(0.0);
+                }
+            }
+        }
+        for (i, f) in chunk.chunks_exact(4).enumerate() {
+            let k = (first + i + 1) as f32;
+            let [gain, vol_main, vol_woofer] = [0, 1, 2].map(|c| start[c] + step[c] * k);
+            let (li, ri) = (sample(f, 0), sample(f, 1));
+            let d = d_start + d_step * k;
+            let wm = w_start + w_step * k;
+            let (mli, mri) = if bit_perfect {
+                (li, ri)
+            } else {
+                // 2.1 main processing, skipped once fully direct.
+                let (nl, nr) = if d < 1.0 {
+                    let (ml, mr) = (buf.hl[i] * gain * vol_main, buf.hr[i] * gain * vol_main);
+                    let gm = limit_main.gain(ml.abs().max(mr.abs()));
+                    (ml * gm, mr * gm)
+                } else {
+                    (0.0, 0.0)
+                };
+                let (dl, dr) = (li as f32 * vol_main, ri as f32 * vol_main);
+                let ml = nl + (dl - nl) * d;
+                let mr = nr + (dr - nr) * d;
+                (q(ml + st.dither()), q(mr + st.dither()))
+            };
+            let wi = if wm > 0.0 {
+                // Software gain in 2.1, none in direct with woofer.
+                let w = buf.w[i] * (gain + (1.0 - gain) * d) * vol_woofer;
+                let gw = limit_woofer.gain(w.abs());
+                q(w * gw * wm + st.dither())
+            } else {
+                0
+            };
+            if SPLIT_WOOFER {
+                out.extend_from_slice(&((word(mli) << 16) | word(wi)).to_le_bytes());
+                out.extend_from_slice(&((word(mri) << 16) | word(wi)).to_le_bytes());
+            } else {
+                out.extend_from_slice(&(mli as i16).to_le_bytes());
+                out.extend_from_slice(&(mri as i16).to_le_bytes());
+            }
         }
     }
 }
