@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "bt-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ap33772s-driver",
