@@ -265,6 +265,15 @@ them shows the Bluetooth state, sample rate, processing mode and main volume.
 
 <img src="docs/webui.png" alt="Web UI, Audio tab" width="800">
 
+- **Profile**: five named audio profiles, each holding every setting of this
+  tab. Choosing a stored profile applies it at once and makes it the active
+  one (also after a reboot); unsaved changes on the tab are dropped. "Save"
+  stores the tab into the chosen profile; choosing an empty slot and pressing
+  "Save" asks for a name and makes a new profile. "Rename" and "Delete" act on
+  the chosen profile (the last one cannot be deleted; deleting the active one
+  switches to the first left). The settings saved before profiles existed
+  become profile 1, "Default". The profiles are in NVS (keys `prof0`-`prof4`)
+  and a factory reset erases them.
 - **Processing**: 2.1, Direct or Direct + woofer, applied at once; Direct
   ignores the sliders and the bass knob.
 - **Frequency response and graphic EQ**: a graph of the graphic EQ, the L/R
@@ -282,7 +291,10 @@ them shows the Bluetooth state, sample rate, processing mode and main volume.
 - **Level**: software gain and the volume knob range (applied at once).
 
 The sliders apply while moving (`/api/live`) and are kept after a reboot
-only when saved.
+only when saved. "Revert to saved" reloads the saved settings of the
+active profile (processing, graphic EQ, crossover, filters, level) into the Audio tab and
+applies them at once, discarding unsaved slider moves; unsaved edits on the
+Device tab are kept.
 
 <img src="docs/webui_device.png" alt="Web UI, Device tab" width="300" align="right">
 

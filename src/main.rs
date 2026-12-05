@@ -269,6 +269,17 @@ const PVDD_SWING: f32 = 0.9;
 // stays below PVDD; recalculated from the measured PVDD.
 static VOL_CEIL_STEPS: AtomicI32 = AtomicI32::new(0);
 
+/// Applies the audio settings (the web UI's Audio tab) at once.
+pub fn apply_audio(c: &config::Config) {
+    set_gain_q8(c.gain_q8());
+    set_vol_range_db(c.vol_range_db());
+    set_subsonic_hz(c.subsonic_hz());
+    set_crossover_hz(c.crossover_hz(), c.crossover_lp_hz());
+    set_bass_eq(c.bass_eq_hz(), c.bass_eq_db());
+    set_mode(c.mode());
+    set_geq(&c.geq());
+}
+
 pub fn set_gain_q8(gain: i32) {
     GAIN_Q8.store(gain, Ordering::Relaxed);
 }
@@ -296,13 +307,8 @@ fn main() -> Result<()> {
     let (device_name, pd_max_mv) = {
         let c = cfg.lock().unwrap();
         clock::set_timezone(&c.timezone);
-        set_gain_q8(c.gain_q8());
-        set_vol_range_db(c.vol_range_db());
-        set_subsonic_hz(c.subsonic_hz());
-        set_crossover_hz(c.crossover_hz(), c.crossover_lp_hz());
-        set_bass_eq(c.bass_eq_hz(), c.bass_eq_db());
-        set_mode(c.mode());
-        set_geq(&c.geq());
+        apply_audio(&c);
+        config::init_profiles(&c);
         (c.bt_name.clone(), c.pd_max_mv())
     };
 

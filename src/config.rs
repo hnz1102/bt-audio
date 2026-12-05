@@ -47,6 +47,20 @@ macro_rules! settings {
             fn pairs(&self) -> Vec<(&'static str, &str)> {
                 vec![$((stringify!($name), self.$name.as_str()),)*]
             }
+
+            fn field(&self, name: &str) -> Option<&str> {
+                match name {
+                    $(stringify!($name) => Some(&self.$name),)*
+                    _ => None,
+                }
+            }
+
+            fn field_mut(&mut self, name: &str) -> Option<&mut String> {
+                match name {
+                    $(stringify!($name) => Some(&mut self.$name),)*
+                    _ => None,
+                }
+            }
         }
     };
 }
@@ -83,6 +97,7 @@ settings! {
     bass_eq_db = "6",
     direct_mode = "false",
     geq = "",
+    profile = "0",
 }
 
 impl Config {
@@ -147,6 +162,27 @@ impl Config {
         }
     }
 
+    /// The audio profile in use (index 0..PROFILES).
+    pub fn profile(&self) -> usize {
+        self.profile.trim().parse().unwrap_or(0).min(PROFILES - 1)
+    }
+
+    /// The audio settings as a profile body, one `key=value` per line.
+    fn audio_body(&self) -> String {
+        AUDIO_KEYS.iter().map(|k| format!("{k}={}", self.field(k).unwrap_or(""))).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Takes the audio settings of a profile; a key it lacks keeps its value.
+    pub fn set_audio(&mut self, p: &Profile) {
+        for (k, v) in p.body.lines().filter_map(|l| l.split_once('=')) {
+            if AUDIO_KEYS.contains(&k) {
+                if let Some(f) = self.field_mut(k) {
+                    *f = v.to_string();
+                }
+            }
+        }
+    }
+
     pub fn static_ip(&self) -> bool {
         self.ip_mode == "static"
     }
@@ -159,6 +195,71 @@ impl Config {
     /// Writes only the WiFi credentials, e.g. after a WPS handshake.
     pub fn save_wifi(&self) -> bool {
         nvs_set(&[("wifi_ssid", &self.wifi_ssid), ("wifi_psk", &self.wifi_psk)])
+    }
+}
+
+/// Number of audio profiles.
+pub const PROFILES: usize = 5;
+
+/// The settings an audio profile holds (the web UI's Audio tab).
+const AUDIO_KEYS: [&str; 10] = [
+    "direct_mode", "gain_q8", "vol_range_db", "subsonic_hz", "crossover_hz",
+    "crossover_lp_hz", "crossover_link", "bass_eq_hz", "bass_eq_db", "geq",
+];
+
+/// A stored audio profile: NVS key `prof<N>`, the name on the first line and
+/// the audio settings below it. The active profile's settings are also the
+/// main settings, so the boot path does not depend on the profiles.
+pub struct Profile {
+    pub name: String,
+    body: String,
+}
+
+fn profile_key(i: usize) -> String {
+    format!("prof{i}")
+}
+
+/// A profile name: one line of at most 24 characters, "Profile N" if empty.
+pub fn profile_name(name: &str, i: usize) -> String {
+    let n: String = name.chars().filter(|c| !c.is_control()).take(24).collect();
+    let n = n.trim();
+    if n.is_empty() { format!("Profile {}", i + 1) } else { n.to_string() }
+}
+
+pub fn profile_load(i: usize) -> Option<Profile> {
+    let text = nvs_get(&profile_key(i)).filter(|t| !t.is_empty())?;
+    let (name, body) = text.split_once('\n').unwrap_or((&text, ""));
+    Some(Profile { name: name.to_string(), body: body.to_string() })
+}
+
+/// Stores the audio settings of `cfg` as profile `i`.
+pub fn profile_store(i: usize, name: &str, cfg: &Config) -> bool {
+    nvs_set(&[(&profile_key(i), &format!("{}\n{}", profile_name(name, i), cfg.audio_body()))])
+}
+
+pub fn profile_rename(i: usize, name: &str) -> bool {
+    match profile_load(i) {
+        Some(p) => nvs_set(&[(&profile_key(i), &format!("{}\n{}", profile_name(name, i), p.body))]),
+        None => false,
+    }
+}
+
+pub fn profile_delete(i: usize) -> bool {
+    nvs_set(&[(&profile_key(i), "")])
+}
+
+/// The names of the profiles, None for an empty slot.
+pub fn profile_names() -> [Option<String>; PROFILES] {
+    std::array::from_fn(|i| profile_load(i).map(|p| p.name))
+}
+
+/// Makes sure the active profile is stored: on the first boot with profiles
+/// (or after a factory reset) the current settings become "Default".
+pub fn init_profiles(cfg: &Config) {
+    let i = cfg.profile();
+    if profile_load(i).is_none() {
+        let name = if profile_names().iter().all(Option::is_none) { "Default" } else { "" };
+        profile_store(i, name, cfg);
     }
 }
 

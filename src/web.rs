@@ -64,6 +64,8 @@ input[type=range]{padding:0;border:0;background:none;accent-color:#3b82f6}output
 <div id="nav"><b style="font-size:1.15em;margin-right:8px">BT Audio</b><a href="#audio" id="n-audio">Audio</a><a href="#device" id="n-device">Device</a><span id="now"></span><a class="r" href="/logout">Log out</a></div>
 
 <div class="tab" id="audio">
+<label>Profile</label><div style="display:flex;gap:8px;align-items:center"><select name="profile" id="prof" style="flex:1" onchange="profSel()"></select><button type="button" class="s" onclick="profRen()">Rename</button><button type="button" class="s" onclick="profDel()">Delete</button></div>
+<div class="note">Choosing a profile applies its saved audio settings at once (unsaved changes on this tab are dropped). Save stores this tab into the chosen profile; choose an empty slot and Save to make a new one. <b id="pm" style="color:#fbbf24;font-weight:normal"></b></div>
 <label>Processing</label><select name="direct_mode" onchange="post('/api/live','direct_mode='+this.value);draw()"><option value="false">2.1: crossover, filters, EQ, limiter (main + woofer)</option><option value="true">Direct: Bluetooth data to L/R, volume only (woofer off)</option><option value="woofer">Direct + woofer: L/R direct, woofer (L+R) low-pass with filters, EQ and bass knob</option></select>
 <div class="note">Direct passes the received audio to the main amplifier with only the main volume knob applied; at full volume it is bit-perfect. Direct + woofer keeps L/R direct and adds the woofer (its low-pass, subsonic filter, bass EQ and bass knob). Applies at once; press Save to keep it.</div>
 
@@ -97,8 +99,8 @@ input[type=range]{padding:0;border:0;background:none;accent-color:#3b82f6}output
 <div><label>Software gain <output id="gain_q8_v"></output></label><input type="range" name="gain_q8" min="0" max="1024" step="4" data-live></div>
 <div><label>Volume knob range (dB, 6-100)</label><input type="number" name="vol_range_db" min="6" max="100"></div>
 </div>
-<div class="note">The sliders apply while moving; press Save to keep them after a reboot.</div>
-<button>Save</button>
+<div class="note">The sliders apply while moving; press Save to keep them after a reboot. "Revert to saved" reloads the saved settings of the current profile and applies them at once.</div>
+<button>Save</button><button type="button" class="s" style="margin:10px 8px 0 0;padding:9px 14px" onclick="revert()">Revert to saved</button><span id="rv" class="note"></span>
 </div>
 
 <div class="tab narrow" id="device">
@@ -142,9 +144,16 @@ async function act(u,m){alert(m);await post(u)}
 // Tabs: Audio and Device, kept in the URL hash.
 function tab(){const t=location.hash=='#device'?'device':'audio';for(const n of ['audio','device']){$('#'+n).classList.toggle('on',n==t);$('#n-'+n).classList.toggle('on',n==t)}if(t=='audio')draw()}
 window.onhashchange=tab;
-async function load(){const r=await fetch('/api/config');if(r.status==401){location='/login';return}
-const c=await r.json();for(const k in c){const e=document.querySelector('[name='+k+']');if(e)e.value=c[k]}$('#xlink').checked=c.crossover_link!='false';link();show();
-const g=(c.geq||'').split(',');GF.forEach((_,i)=>$('#g'+i).value=+g[i]||0);geqShow();draw()}
+// Loads the saved settings into the form (only the keys given, or all).
+async function load(keys){const r=await fetch('/api/config');if(r.status==401){location='/login';return false}if(!r.ok)return false;
+const c=await r.json();PN=c.profiles;$('#prof').innerHTML=PN.map((n,i)=>'<option value="'+i+'">'+(i+1)+'. '+(n==null?'(empty)':h(n))+'</option>').join('');
+const want=k=>!keys||keys.includes(k);for(const k in c){if(!want(k))continue;const e=document.querySelector('[name='+k+']');if(e)e.value=c[k]}
+if(want('crossover_link')){$('#xlink').checked=c.crossover_link!='false';link()}show();
+if(want('geq')){const g=(c.geq||'').split(',');GF.forEach((_,i)=>$('#g'+i).value=+g[i]||0);geqShow()}draw();return true}
+// Revert to saved: the Audio tab's saved values, applied at once; the Device
+// tab's unsaved edits are kept.
+const AUDIO=['profile','direct_mode','gain_q8','vol_range_db','subsonic_hz','crossover_hz','crossover_lp_hz','crossover_link','bass_eq_hz','bass_eq_db','geq'];
+async function revert(){const m=$('#rv');m.textContent='';try{if(!await load(AUDIO))throw 0;await post('/api/live','direct_mode='+$('[name=direct_mode]').value);live();m.textContent='Saved audio settings applied.'}catch(e){m.textContent='Could not load the saved settings.'}}
 // Graphic EQ: 30 vertical sliders in a grid of equal columns; the graph's
 // frequency axis puts each band at the centre of its column.
 const GF=['25','31','40','50','63','80','100','125','160','200','250','315','400','500','630','800','1k','1.2k','1.6k','2k','2.5k','3.1k','4k','5k','6.3k','8k','10k','12k','16k','20k'];
@@ -239,7 +248,17 @@ $('#bt').innerHTML=b.devices.length?b.devices.map((d,i)=>'<div style="display:fl
 $('#pair').textContent=b.pairing_s===null?(b.devices.length?'Not discoverable (paired devices can connect).':'Discoverable (no paired device yet).'):'Discoverable for pairing: '+b.pairing_s+' s left'}catch(e){}}
 async function pair(){await post('/api/bt/pair');bt()}
 async function unpair(a){if(confirm('Remove '+a+'?')){await post('/api/bt/remove','addr='+a);bt()}}
-$('#f').onsubmit=async e=>{e.preventDefault();alert(await post('/api/config',new URLSearchParams(new FormData(e.target)).toString()))};
+// Audio profiles: PN holds the names (null = empty slot).
+let PN=[];
+const pm=t=>$('#pm').textContent=t;
+async function profSel(){const i=+$('#prof').value;if(PN[i]==null){pm('Empty slot: Save stores the current audio settings here as a new profile.');return}
+pm(await post('/api/profile','action=select&idx='+i));await load(AUDIO)}
+async function profRen(){const i=+$('#prof').value;if(PN[i]==null)return;const n=prompt('Profile name',PN[i]);if(n===null)return;
+pm(await post('/api/profile','action=rename&idx='+i+'&name='+encodeURIComponent(n)));await load(['profile'])}
+async function profDel(){const i=+$('#prof').value;if(PN[i]==null||!confirm('Delete profile '+PN[i]+'?'))return;
+pm(await post('/api/profile','action=delete&idx='+i));await load(AUDIO)}
+$('#f').onsubmit=async e=>{e.preventDefault();const i=+$('#prof').value;let n='';if(PN[i]==null){n=prompt('Name of the new profile','Profile '+(i+1));if(n===null)return}
+alert(await post('/api/config',new URLSearchParams(new FormData(e.target)).toString()+'&profile_name='+encodeURIComponent(n)));pm('');await load(['profile'])};
 window.addEventListener('hashchange',bt);
 tab();load();stat();bt();setInterval(()=>{stat();bt()},5000);
 </script></body></html>"##;
@@ -291,6 +310,58 @@ fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Makes profile `i` the active one: its settings become the main settings
+/// (stored) and apply at once.
+fn profile_select(c: &mut Config, i: usize, p: &config::Profile) -> bool {
+    c.set_audio(p);
+    c.profile = i.to_string();
+    let ok = c.save();
+    crate::apply_audio(c);
+    info!("web: audio profile {} '{}' selected", i + 1, p.name);
+    ok
+}
+
+fn profile_action(cfg: &Mutex<Config>, form: &HashMap<String, String>, i: usize) -> (u16, String) {
+    let mut c = cfg.lock().unwrap();
+    let Some(p) = config::profile_load(i) else { return (404, "The profile is empty.".to_string()) };
+    match form.get("action").map(String::as_str) {
+        Some("select") => {
+            if profile_select(&mut c, i, &p) {
+                (200, format!("Profile '{}' applied.", p.name))
+            } else {
+                (500, "NVS write error".to_string())
+            }
+        }
+        Some("rename") => {
+            let name = config::profile_name(form.get("name").map_or("", String::as_str), i);
+            if config::profile_rename(i, &name) {
+                (200, format!("Renamed to '{name}'."))
+            } else {
+                (500, "NVS write error".to_string())
+            }
+        }
+        Some("delete") => {
+            let names = config::profile_names();
+            let Some(next) = (0..config::PROFILES).find(|&j| j != i && names[j].is_some()) else {
+                return (400, "The last profile cannot be deleted.".to_string());
+            };
+            if !config::profile_delete(i) {
+                return (500, "NVS write error".to_string());
+            }
+            info!("web: audio profile {} '{}' deleted", i + 1, p.name);
+            // Deleting the active profile switches to the first one left.
+            if c.profile() == i {
+                if let Some(q) = config::profile_load(next) {
+                    profile_select(&mut c, next, &q);
+                    return (200, format!("Deleted '{}'; profile '{}' applied.", p.name, q.name));
+                }
+            }
+            (200, format!("Deleted '{}'.", p.name))
+        }
+        _ => (400, "Invalid action".to_string()),
+    }
+}
+
 fn parse_form(body: &str) -> HashMap<String, String> {
     body.split('&')
         .filter_map(|pair| pair.split_once('='))
@@ -326,12 +397,16 @@ fn config_json(cfg: &Config) -> String {
         ("subsonic_hz", &cfg.subsonic_hz), ("crossover_hz", &cfg.crossover_hz),
         ("crossover_lp_hz", &cfg.crossover_lp_hz), ("crossover_link", &cfg.crossover_link),
         ("bass_eq_hz", &cfg.bass_eq_hz), ("bass_eq_db", &cfg.bass_eq_db),
-        ("direct_mode", &cfg.direct_mode), ("geq", &cfg.geq),
+        ("direct_mode", &cfg.direct_mode), ("geq", &cfg.geq), ("profile", &cfg.profile),
     ]
     .iter()
     .map(|(k, v)| format!("\"{k}\":\"{}\"", json_escape(v)))
     .collect();
-    format!("{{{}}}", fields.join(","))
+    let names: Vec<String> = config::profile_names()
+        .iter()
+        .map(|n| n.as_ref().map_or("null".to_string(), |n| format!("\"{}\"", json_escape(n))))
+        .collect();
+    format!("{{{},\"profiles\":[{}]}}", fields.join(","), names.join(","))
 }
 
 fn status_json(cfg: &Config) -> String {
@@ -526,18 +601,27 @@ pub fn start(cfg: Arc<Mutex<Config>>) -> anyhow::Result<EspHttpServer<'static>> 
             if let Some(v) = form.get("direct_mode") {
                 c.direct_mode = match v.as_str() { "true" | "woofer" => v.as_str(), _ => "false" }.to_string();
             }
-            (c.save(), c.clone())
+            // The audio settings go to the chosen profile (a new one when
+            // that slot is empty), which becomes the active one.
+            let slot = form
+                .get("profile")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .filter(|&i| i < config::PROFILES)
+                .unwrap_or(c.profile());
+            c.profile = slot.to_string();
+            let name = form
+                .get("profile_name")
+                .filter(|n| !n.trim().is_empty())
+                .cloned()
+                .or_else(|| config::profile_load(slot).map(|p| p.name))
+                .unwrap_or_default();
+            let ok = c.save() & config::profile_store(slot, &name, &c);
+            (ok, c.clone())
         };
 
         // These apply at once; the rest needs a reboot.
         crate::clock::set_timezone(&snapshot.timezone);
-        crate::set_gain_q8(snapshot.gain_q8());
-        crate::set_vol_range_db(snapshot.vol_range_db());
-        crate::set_subsonic_hz(snapshot.subsonic_hz());
-        crate::set_crossover_hz(snapshot.crossover_hz(), snapshot.crossover_lp_hz());
-        crate::set_bass_eq(snapshot.bass_eq_hz(), snapshot.bass_eq_db());
-        crate::set_mode(snapshot.mode());
-        crate::set_geq(&snapshot.geq());
+        crate::apply_audio(&snapshot);
         crate::syslog::apply(&snapshot);
 
         if ok {
@@ -562,6 +646,27 @@ pub fn start(cfg: Arc<Mutex<Config>>) -> anyhow::Result<EspHttpServer<'static>> 
         request
             .into_response(200, Some("OK"), &[("Content-Type", "application/json")])?
             .write_all(json.as_bytes())?;
+        Ok(())
+    })?;
+
+    // Audio profiles: select (apply and make active), rename, delete.
+    let (cfg_c, session_c) = (cfg.clone(), session.clone());
+    server.fn_handler("/api/profile", Method::Post, move |mut request| {
+        if !is_auth(request.header("Cookie"), &session_c) {
+            request.into_status_response(401)?.write_all(b"Unauthorized")?;
+            return Ok::<(), anyhow::Error>(());
+        }
+        let len = (request.content_len().unwrap_or(0) as usize).min(256);
+        let mut buf = vec![0u8; len];
+        request.read_exact(&mut buf).unwrap_or(());
+        let form = parse_form(&String::from_utf8_lossy(&buf));
+        let (status, msg) = match form.get("idx").and_then(|v| v.trim().parse::<usize>().ok()) {
+            Some(i) if i < config::PROFILES => profile_action(&cfg_c, &form, i),
+            _ => (400, "Invalid profile".to_string()),
+        };
+        request
+            .into_response(status, None, &[("Content-Type", "text/plain; charset=UTF-8")])?
+            .write_all(msg.as_bytes())?;
         Ok(())
     })?;
 
